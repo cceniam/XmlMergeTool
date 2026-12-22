@@ -10,7 +10,8 @@ window.fileLoading = (function () {
         script.type = 'text/javascript';
         // timestamp as an argument to prevent browsers from caching scripts
         // see: http://stackoverflow.com/questions/866619/how-to-force-ie-to-reload-javascript
-        script.src = filename+'?time='+timestamp;
+        // Keep the original callback key. Only the URL path segment is encoded.
+        script.src = encodeURIComponent(filename)+'?time='+timestamp;
         document.getElementsByTagName("head")[0].appendChild(script);
     }
 
