@@ -1,12 +1,8 @@
-use crate::{Batch, fingerprint, publish::atomic};
+use crate::{Batch, Destination, fingerprint, publish::atomic};
 use anyhow::{Result, ensure};
 use rust_xlsxwriter::{ConditionalFormatFormula, Format, FormatAlign, FormatBorder, Workbook};
 use serde::Serialize;
-use std::{
-    borrow::Cow,
-    collections::HashSet,
-    path::{Path, PathBuf},
-};
+use std::{borrow::Cow, collections::HashSet, path::PathBuf};
 
 #[derive(Debug, Serialize)]
 pub struct ExcelResult {
@@ -46,7 +42,13 @@ fn row_formats(fill: u32) -> [Format; 3] {
     ]
 }
 impl Batch {
-    pub fn excel(&self, indices: &[usize], path: &Path) -> Result<ExcelResult> {
+    pub fn excel<'a>(
+        &self,
+        indices: &[usize],
+        path: impl Into<Destination<'a>>,
+    ) -> Result<ExcelResult> {
+        let destination = path.into();
+        let path = destination.path;
         ensure!(
             path.extension()
                 .is_some_and(|v| v.eq_ignore_ascii_case("xlsx")),
@@ -155,7 +157,7 @@ impl Batch {
                 .set_format(color);
             sheet.add_conditional_format(1, 2, row, 2, &cond)?;
         }
-        let output_path = atomic(path, &self.input_paths, |file| {
+        let output_path = atomic(destination, &self.input_paths, |file| {
             book.save_to_writer(file)?;
             Ok(())
         })?;

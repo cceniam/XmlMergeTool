@@ -25,6 +25,7 @@ pub struct Desk {
     pub busy: Option<&'static str>,
     pub closing: bool,
     pub smoke: Option<Smoke>,
+    pub writer: Option<Arc<dyn xml_merge_core::OutputWriter>>,
     pub focus: FocusHandle,
     _events: Vec<Subscription>,
 }
@@ -137,6 +138,10 @@ impl Desk {
             table,
             prefs,
             focus,
+            #[cfg(windows)]
+            writer: crate::windows_output::Writer::for_window(window, smoke.is_none()),
+            #[cfg(not(windows))]
+            writer: None,
             smoke,
             _events: events,
             busy: None,
@@ -295,9 +300,16 @@ impl Desk {
             )),
             _ => None,
         };
-        let save = save_as
-            .as_deref()
-            .map(|s| cx.prompt_for_new_path(directory, Some(s)));
+        let save = save_as.as_deref().map(|s| {
+            #[cfg(windows)]
+            {
+                crate::windows_output::save_dialog(window, directory, s)
+            }
+            #[cfg(not(windows))]
+            {
+                cx.prompt_for_new_path(directory, Some(s))
+            }
+        });
         let load = matches!(kind, Pick::Files);
         let choose = save.is_none().then(|| {
             cx.prompt_for_paths(PathPromptOptions {

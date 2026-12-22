@@ -1,5 +1,5 @@
 use crate::{
-    Batch,
+    Batch, Destination,
     merge::write_merged,
     publish::{Slot, atomic, has_parts, occupied, protect},
     report::{self, Options},
@@ -28,14 +28,22 @@ fn stamp() -> String {
 }
 
 impl Batch {
-    pub fn export_single(&self, index: usize, target: &Path) -> Result<PathBuf> {
+    pub fn export_single<'a>(
+        &self,
+        index: usize,
+        target: impl Into<Destination<'a>>,
+    ) -> Result<PathBuf> {
         let selected = self.selection(&[index])?;
-        atomic(target, &self.input_paths, |file| {
+        atomic(target.into(), &self.input_paths, |file| {
             write_merged(&selected, BufWriter::new(file))
         })
     }
 
-    pub fn export_selected(&self, indices: &[usize], dir: &Path) -> Result<PathBuf> {
+    pub fn export_selected<'a>(
+        &self,
+        indices: &[usize],
+        dir: impl Into<Destination<'a>>,
+    ) -> Result<PathBuf> {
         let requested: HashSet<_> = indices.iter().copied().collect();
         ensure!(
             requested.iter().all(|&i| i < self.candidates.len()),
@@ -48,22 +56,27 @@ impl Batch {
             .filter(|(i, _)| requested.contains(i))
             .map(|(_, c)| c)
             .collect();
-        let slot = Slot::reserve(dir, &stamp(), |dir, key| {
+        let mut slot = Slot::reserve(dir.into(), &stamp(), |dir, key| {
             Ok(occupied(&dir.join(format!("merged-{key}.xml"))))
         })?;
         let name = format!("merged-{}.xml", slot.key);
         let path = slot.dir.join(&name);
         write_merged(
             &selected,
-            BufWriter::new(fs::File::create(slot.stage.path().join(&name))?),
+            BufWriter::new(fs::File::create(slot.output(&name)?)?),
         )?;
         slot.publish(self)?;
         Ok(path)
     }
 
-    pub fn merge(&self, indices: &[usize], dir: &Path, options: &Options) -> Result<MergeResult> {
+    pub fn merge<'a>(
+        &self,
+        indices: &[usize],
+        dir: impl Into<Destination<'a>>,
+        options: &Options,
+    ) -> Result<MergeResult> {
         let selected = self.selection(indices)?;
-        let slot = Slot::reserve(dir, &stamp(), |dir, key| {
+        let mut slot = Slot::reserve(dir.into(), &stamp(), |dir, key| {
             for name in [
                 format!("merged-{key}.xml"),
                 format!("log-{key}.html"),
@@ -81,10 +94,10 @@ impl Batch {
         let csv = format!("conflict_report-{key}.csv");
         let log = format!("log-{key}.html");
         let report = format!("report-{key}.html");
-        let input = slot.stage.path().join(&xml);
+        let input = slot.output(&xml)?;
         write_merged(&selected, BufWriter::new(fs::File::create(&input)?))?;
         write_csv(
-            BufWriter::new(fs::File::create(slot.stage.path().join(&csv))?),
+            BufWriter::new(fs::File::create(slot.output(&csv)?)?),
             self,
             &selected,
         )?;
@@ -97,7 +110,7 @@ impl Batch {
             candidate_count: self.candidates.len(),
         };
         stage_pages(
-            &slot,
+            &mut slot,
             &input,
             Some(&result.log_path),
             Some(&result.report_path),
@@ -107,9 +120,14 @@ impl Batch {
         Ok(result)
     }
 
-    pub fn preview(&self, index: usize, dir: &Path, options: &Options) -> Result<PathBuf> {
+    pub fn preview<'a>(
+        &self,
+        index: usize,
+        dir: impl Into<Destination<'a>>,
+        options: &Options,
+    ) -> Result<PathBuf> {
         let selected = self.selection(&[index])?;
-        let slot = Slot::reserve(dir, "single-log", |dir, key| {
+        let mut slot = Slot::reserve(dir.into(), "single-log", |dir, key| {
             let path = dir.join(format!("{key}.html"));
             protect(&path, &self.input_paths)?;
             Ok(occupied(&path) || (options.split_log && has_parts(dir, key, &self.input_paths)?))
@@ -121,7 +139,7 @@ impl Batch {
         options.report_title.clear();
         options.report_background.clear();
         options.suite_stat_level = -1;
-        stage_pages(&slot, &input, Some(&path), None, &options)?;
+        stage_pages(&mut slot, &input, Some(&path), None, &options)?;
         fs::remove_file(input)?;
         slot.publish(self)?;
         Ok(path)
@@ -129,7 +147,7 @@ impl Batch {
 }
 
 fn stage_pages(
-    slot: &Slot,
+    slot: &mut Slot<'_>,
     input: &Path,
     log: Option<&Path>,
     report: Option<&Path>,
@@ -138,7 +156,7 @@ fn stage_pages(
     // The links must be relative to their final output directory, even
     // though all files are privately staged until every operation succeeds.
     for (path, bytes) in report::generate(input, log, report, options)?.files {
-        fs::write(slot.stage.path().join(path.file_name().unwrap()), bytes)?;
+        fs::write(slot.output(path.file_name().unwrap())?, bytes)?;
     }
     Ok(())
 }

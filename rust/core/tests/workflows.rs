@@ -1,7 +1,7 @@
 use roxmltree::Document;
 use std::{
     fs,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, Barrier},
 };
 use tempfile::tempdir;
@@ -262,4 +262,131 @@ fn detached_subtrees_keep_extension_namespaces() {
                 .any(|n| n.attribute(("urn:example", "key")) == Some("warn"))
         );
     }
+}
+#[derive(Default)]
+struct TestWriter {
+    active: bool,
+    cancel: bool,
+    batches: std::sync::Mutex<Vec<Vec<PathBuf>>>,
+}
+
+impl xml_merge_core::OutputWriter for TestWriter {
+    fn active_for(&self, _: &Path) -> bool {
+        self.active
+    }
+    fn publish(&self, files: &[xml_merge_core::StagedFile]) -> anyhow::Result<()> {
+        self.batches
+            .lock()
+            .unwrap()
+            .push(files.iter().map(|f| f.source.to_path_buf()).collect());
+        anyhow::ensure!(!self.cancel, "cancelled");
+        for file in files {
+            assert!(file.replace || !file.target.exists());
+            fs::create_dir_all(file.target.parent().unwrap())?;
+            fs::copy(&file.source, &file.target)?;
+        }
+        Ok(())
+    }
+}
+impl TestWriter {
+    fn output<'a>(&'a self, path: &'a Path) -> xml_merge_core::Destination<'a> {
+        xml_merge_core::Destination {
+            path,
+            writer: Some(self),
+        }
+    }
+}
+
+#[test]
+fn a_writable_destination_never_starts_a_writer() {
+    let temp = tempdir().unwrap();
+    let source = temp.path().join("input.xml");
+    fs::write(&source, xml("原始")).unwrap();
+    let b = load(std::slice::from_ref(&source), 1).unwrap();
+    let writer = TestWriter::default();
+    let output = writer.output(temp.path());
+    b.merge(&[0], output, &Options::default()).unwrap();
+    b.excel(&[0], writer.output(&temp.path().join("case.xlsx")))
+        .unwrap();
+    b.export_single(0, writer.output(&temp.path().join("one.xml")))
+        .unwrap();
+    b.export_selected(&[0], output).unwrap();
+    b.preview(0, output, &Options::default()).unwrap();
+    let invalid = temp.path().join("one.xml").join("out");
+    assert!(
+        b.merge(&[0], writer.output(&invalid), &Options::default())
+            .is_err()
+    );
+    assert!(writer.batches.lock().unwrap().is_empty());
+}
+
+#[test]
+fn active_writer_preserves_selection_split_files_names_and_source_protection() {
+    let temp = tempdir().unwrap();
+    let source = temp.path().join("input.xml");
+    fs::write(&source, xml("case")).unwrap();
+    let b = load(std::slice::from_ref(&source), 1).unwrap();
+    let dir = temp.path().join("受保护 输出");
+    let writer = TestWriter {
+        active: true,
+        ..Default::default()
+    };
+    let destination = writer.output(&dir);
+    let options = Options {
+        split_log: true,
+        ..Options::default()
+    };
+    let merged = b.merge(&[0], destination, &options).unwrap();
+    assert!(merged.log_path.is_file() && merged.report_path.is_file());
+    assert!(merged.merged_xml_path.is_file() && merged.conflict_report_path.is_file());
+    let single = b.preview(0, destination, &options).unwrap();
+    let next = b.preview(0, destination, &options).unwrap();
+    assert_eq!(single, dir.join("single-log.html"));
+    assert_eq!(next, dir.join("single-log-2.html"));
+    assert!(dir.join("single-log-1.js").is_file());
+    assert!(!dir.join(".single-log-input.xml").exists());
+    let path = dir.join("导出.xml");
+    fs::write(&path, "old").unwrap();
+    b.export_single(0, writer.output(&path)).unwrap();
+    assert!(fs::read_to_string(&path).unwrap().contains("case"));
+    b.excel(&[0], writer.output(&dir.join("结果.xlsx")))
+        .unwrap();
+    b.export_selected(&[0], destination).unwrap();
+    assert!(b.export_single(0, writer.output(&source)).is_err());
+    let link = dir.join("hard-link.xml");
+    fs::hard_link(&source, &link).unwrap();
+    assert!(b.export_single(0, writer.output(&link)).is_err());
+    fs::write(&source, xml("rerun")).unwrap();
+    assert!(b.merge(&[0], destination, &options).is_err());
+    let batches = writer.batches.lock().unwrap();
+    assert_eq!(batches.len(), 6);
+    assert!(batches[0].len() > 4);
+    assert!(batches.iter().flatten().all(|f| !f.exists()));
+}
+
+#[test]
+fn cancelled_publication_drops_staging_and_does_not_replace_old_exports() {
+    let dir = tempdir().unwrap();
+    let source = dir.path().join("source.xml");
+    fs::write(&source, xml("case")).unwrap();
+    let batch = load(&[source], 1).unwrap();
+    let writer = TestWriter {
+        active: true,
+        cancel: true,
+        ..Default::default()
+    };
+    let out = dir.path().join("结果");
+    fs::create_dir(&out).unwrap();
+    let old = out.join("old.xml");
+    fs::write(&old, "old").unwrap();
+    let error = batch
+        .merge(&[0], writer.output(&out), &Options::default())
+        .unwrap_err();
+    assert_eq!(error.to_string(), "cancelled");
+    assert!(batch.export_single(0, writer.output(&old)).is_err());
+    assert_eq!(fs::read_to_string(&old).unwrap(), "old");
+    assert_eq!(fs::read_dir(&out).unwrap().count(), 1);
+    let batches = writer.batches.lock().unwrap();
+    assert_eq!(batches.len(), 2);
+    assert!(batches.iter().flatten().all(|p| !p.exists()));
 }

@@ -386,3 +386,50 @@ fn report_display_level_follows_threshold_and_remembers_explicit_choices() {
         }
     }
 }
+#[gpui_kit::test]
+fn external_xml_drop_uses_the_existing_window_and_loads_the_file(cx: &mut TestAppContext) {
+    use gpui_kit::{ExternalPaths, FileDropEvent, InputEvent, point};
+    let temp = tempfile::tempdir().unwrap();
+    let input = temp.path().join("拖入 测试.xml");
+    fs::write(&input, r#"<robot><suite name="Dropped"><test name="OK"><status status="PASS"/></test><status status="PASS"/></suite></robot>"#).unwrap();
+    let (handle, desk) = window(cx, 1);
+    cx.update_window(handle, |_, w, cx| {
+        w.click("clear", cx);
+        w.render_frame(cx);
+        let position = point(px(400.), px(235.));
+        for event in [
+            FileDropEvent::Entered {
+                position,
+                paths: ExternalPaths([input.clone()].into_iter().collect()),
+            },
+            FileDropEvent::Pending { position },
+            FileDropEvent::Submit { position },
+            FileDropEvent::Ended,
+        ] {
+            w.dispatch_event(event.to_platform_input(), cx);
+            w.render_frame(cx);
+        }
+    })
+    .unwrap();
+    // File loading uses a real OS worker even when GPUI is under test.
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        cx.run_until_parked();
+        if cx.update(|cx| desk.read(cx).busy.is_none()) {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < end,
+            "dropped XML did not finish loading"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        let review = desk.read(cx).data(cx);
+        assert_eq!(review.batch.input_paths, [input]);
+        assert_eq!(review.batch.candidates[0].suite_name, "Dropped");
+        assert_eq!(review.selected(), [0]);
+    })
+    .unwrap();
+}

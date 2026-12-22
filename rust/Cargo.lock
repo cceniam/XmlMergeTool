@@ -8911,9 +8911,11 @@ dependencies = [
  "directories",
  "futures-channel",
  "gpui-kit",
+ "raw-window-handle",
  "serde",
  "serde_json",
  "tempfile",
+ "windows 0.62.2",
  "winresource",
  "xml-merge-core",
 ]

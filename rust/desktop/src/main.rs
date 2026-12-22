@@ -10,6 +10,8 @@ mod palette;
 mod preferences;
 mod review;
 mod smoke;
+#[cfg(windows)]
+mod windows_output;
 
 use desk::Desk;
 use gpui_kit::*;
@@ -103,6 +105,13 @@ fn main() -> ExitCode {
         .skip(1)
         .map(PathBuf::from)
         .collect::<Vec<_>>();
+    #[cfg(windows)]
+    if paths
+        .first()
+        .is_some_and(|p| p.as_os_str() == windows_output::WRITER_ARG)
+    {
+        return windows_output::run_writer(&paths);
+    }
     let test = paths
         .first()
         .is_some_and(|p| p.as_os_str() == "--smoke-test");

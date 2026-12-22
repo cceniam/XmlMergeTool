@@ -3,7 +3,7 @@ use anyhow::{Context as _, Result};
 use gpui_kit::*;
 use std::path::PathBuf;
 use std::sync::Arc;
-use xml_merge_core::{Batch, ExcelResult, MergeResult, Options};
+use xml_merge_core::{Batch, Destination, ExcelResult, MergeResult, Options, OutputWriter};
 
 pub enum Job {
     Load(Vec<PathBuf>, bool),
@@ -30,17 +30,22 @@ impl Job {
             Self::Preview(..) => "正在生成单套件日志",
         }
     }
-    fn run(self, batch: Arc<Batch>) -> Result<Done> {
+    fn run(&self, batch: Arc<Batch>, writer: Option<&dyn OutputWriter>) -> Result<Done> {
+        let output = |path| Destination { path, writer };
         Ok(match self {
             Job::Load(paths, tree) => Done::Loaded(Box::new(Review::new(
-                Arc::new(xml_merge_core::load(&paths, 0)?),
-                tree,
+                Arc::new(xml_merge_core::load(paths, 0)?),
+                *tree,
             ))),
-            Job::Merge(ids, dir, options) => Done::Merged(batch.merge(&ids, &dir, &options)?),
-            Job::Excel(ids, path) => Done::Excel(batch.excel(&ids, &path)?),
-            Job::Single(i, target) => Done::Exported(batch.export_single(i, &target)?),
-            Job::Export(ids, dir) => Done::Exported(batch.export_selected(&ids, &dir)?),
-            Job::Preview(i, dir, options) => Done::Preview(batch.preview(i, &dir, &options)?),
+            Job::Merge(ids, dir, options) => {
+                Done::Merged(batch.merge(ids, output(dir), options)?)
+            }
+            Job::Excel(ids, path) => Done::Excel(batch.excel(ids, output(path))?),
+            Job::Single(i, target) => Done::Exported(batch.export_single(*i, output(target))?),
+            Job::Export(ids, dir) => Done::Exported(batch.export_selected(ids, output(dir))?),
+            Job::Preview(i, dir, options) => {
+                Done::Preview(batch.preview(*i, output(dir), options)?)
+            }
         })
     }
 }
@@ -51,6 +56,7 @@ impl Desk {
         }
         let label = job.label();
         let batch = self.data(cx).batch.clone();
+        let writer = self.writer.clone();
         let (tx, rx) = futures_channel::oneshot::channel();
         // Desktop event dispatch never owns an XML tree or blocks on file I/O.
         // The private worker stack also handles deeply nested Robot keywords.
@@ -58,7 +64,7 @@ impl Desk {
             .name("xml-merge".into())
             .stack_size(32 << 20)
             .spawn(move || {
-                let _ = tx.send(job.run(batch));
+                let _ = tx.send(job.run(batch, writer.as_deref()));
             });
         if let Err(e) = worker {
             self.error(e.to_string(), window, cx);
@@ -83,6 +89,8 @@ impl Desk {
                     return;
                 }
                 match result {
+                    #[cfg(windows)]
+                    Err(e) if crate::windows_output::cancelled(&e) => {}
                     Err(e) => desk.error(format!("{e:#}"), window, cx),
                     Ok(Done::Loaded(review)) => {
                         desk.replace(*review, window, cx);

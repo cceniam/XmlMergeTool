@@ -56,6 +56,12 @@ open dist/gpui/XmlMergeTool.app
 
 脚本默认先跑 Rust 测试，再静态链接 MSVC 运行库并复制单文件 EXE。图形界面需要登录的交互式 Windows 桌面。SSH 会话可直接编译、执行单元测试和命令行对照。
 
+**请直接双击启动，保留资源管理器拖放功能。** 手动选择“以管理员身份运行”或在兼容性设置中强制提权，会让整个窗口以管理员权限启动，普通资源管理器可能无法向它拖放文件。
+
+首次向本机受保护目录写入结果被拒绝时，程序通过 Windows 的 [`runas`](https://learn.microsoft.com/windows/win32/shell/launch) 请求授权。只使用系统 UAC，不另弹应用授权框。是否显示系统提示取决于 [Windows 的 UAC 策略](https://learn.microsoft.com/windows/security/application-security/application-control/user-account-control/settings-and-configuration)。取消授权会停止本次写入，保留列表和勾选。
+
+授权后，同一个 EXE 启动的后台写入进程负责本次会话后续的本地结果写入，包括合并、预览、Excel 和 XML 导出。主窗口保持普通权限，退出应用时写入进程一同退出。命令行工具及 `--smoke-test` 不会自行提权。
+
 ### 开发和验证
 
 ```sh

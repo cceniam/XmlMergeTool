@@ -10,6 +10,7 @@ mod teardown;
 mod xml;
 
 pub use candidates::{Batch, Candidate, Issue, TestResult, load};
+pub use publish::{Destination, OutputWriter, StagedFile};
 pub use selection::{Conflict, time_label};
 pub use xml::fingerprint;
 pub mod report;
