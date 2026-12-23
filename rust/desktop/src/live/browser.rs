@@ -294,9 +294,7 @@ impl Desk {
                     .child(text),
             );
         }
-        let help = format!(
-            "{count} 项 · 点击目录进入，点击 XML 文件监听。监听目录会递归发现 output.xml，跳过符号链接。"
-        );
+        let help = format!("{count} 项");
         v_flex().flex_1().min_h_0().child(bar).child(body).child(
             div()
                 .border_t_1()

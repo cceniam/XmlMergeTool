@@ -118,7 +118,7 @@ impl Desk {
                     div()
                         .text_sm()
                         .text_color(cx.theme().muted_foreground)
-                        .child("文件尚未创建时将等待写入。请选择本机可以访问的 XML 路径。"),
+                        .child("文件不存在时将等待创建。"),
                 )
                 .footer(
                     h_flex()
@@ -380,12 +380,6 @@ impl Desk {
                             .label("选择 XML 文件")
                             .icon(Glyph::FolderOpen)
                             .on_click(cx.listener(|d, _, w, cx| d.pick(Pick::WatchFiles, w, cx))),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child("只读访问 · 不上传日志 · 更新取决于 Robot 写入进度"),
                     ),
             );
         }

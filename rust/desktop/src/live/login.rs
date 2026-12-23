@@ -91,11 +91,7 @@ impl Desk {
                 existing.map_or("", |t| &t.path),
                 cx,
             ),
-            password: cx.new(|cx| {
-                InputState::new(w, cx)
-                    .placeholder("仅用于本次连接和自动重连")
-                    .masked(true)
-            }),
+            password: cx.new(|cx| InputState::new(w, cx).masked(true)),
         };
         let focus = if existing.is_some() {
             &form.password
@@ -115,7 +111,7 @@ impl Desk {
                 .gap_3()
                 .child(field("用户名", "ssh-user", &form.user, 3).flex_1())
                 .child(field("密码", "ssh-password", &form.password, 4).flex_1());
-            let hint = "路径留空可浏览，填写后直接监听。首次连接需核对主机指纹。密码不保存。";
+            let hint = "留空可浏览远程目录，填写路径后直接监听。";
             let connect = Button::new("ssh-connect")
                 .primary()
                 .icon(IconName::SquareTerminal)
@@ -281,9 +277,9 @@ impl Desk {
             State::Online if target.path.is_empty() => {
                 "SFTP 已连接 · 选择要监听的文件或目录".into()
             }
-            State::Online if target.directory() => "SFTP 已连接 · 递归监听目录".into(),
-            State::Online => "SFTP 已连接 · 只读监听".into(),
-            State::Retrying(seconds) => format!("连接中断 · {seconds} 秒后重连，保留已读日志"),
+            State::Online if target.directory() => "已连接 · 监听目录中".into(),
+            State::Online => "已连接 · 监听中".into(),
+            State::Retrying(seconds) => format!("连接中断 · {seconds} 秒后重连"),
             State::Failed(text) | State::Unreadable(text) => text.clone(),
         };
         let color = if conflict || matches!(state, State::Failed(_) | State::Unreadable(_)) {

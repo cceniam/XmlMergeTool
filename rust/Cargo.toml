@@ -4,7 +4,7 @@ members = ["core", "desktop"]
 
 [workspace.package]
 edition = "2024"
-version = "4.1.0"
+version = "4.1.1"
 publish = false
 
 [workspace.dependencies]
