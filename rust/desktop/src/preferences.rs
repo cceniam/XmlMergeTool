@@ -7,6 +7,7 @@ use xml_merge_core::Options;
 #[derive(Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct Preferences {
+    pub live: crate::live::Plan,
     pub tree: bool,
     pub compact: bool,
     pub columns: [Columns; 2],

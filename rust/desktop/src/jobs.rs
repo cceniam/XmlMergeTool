@@ -77,6 +77,10 @@ impl Desk {
         });
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
+            // GPUI's deterministic test scheduler rejects cross-thread wakes.
+            // Let the real worker finish before registering a test waker.
+            #[cfg(test)]
+            worker.unwrap().join().expect("XML worker panicked");
             let result = rx.await.context("后台任务意外中止").and_then(|v| v);
             let _ = this.update_in(cx, |desk, window, cx| {
                 desk.busy = None;

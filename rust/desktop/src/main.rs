@@ -6,6 +6,7 @@ mod dialogs;
 mod drag;
 mod grid;
 mod jobs;
+mod live;
 mod palette;
 mod preferences;
 mod review;
@@ -112,6 +113,10 @@ fn main() -> ExitCode {
     {
         return windows_output::run_writer(&paths);
     }
+    let watch = paths.first().is_some_and(|p| p.as_os_str() == "--watch");
+    if watch {
+        paths.remove(0);
+    }
     let test = paths
         .first()
         .is_some_and(|p| p.as_os_str() == "--smoke-test");
@@ -191,9 +196,19 @@ fn main() -> ExitCode {
                         if !test && !driver {
                             cx.activate(true);
                         }
-                        if !paths.is_empty() {
-                            view.update(cx, |desk, cx| desk.load(paths, window, cx));
-                        }
+                        view.update(cx, |desk, cx| {
+                            if watch {
+                                desk.drop_live(paths, window, cx);
+                            } else {
+                                if !paths.is_empty() {
+                                    desk.prefs.live.visible = false;
+                                    desk.load(paths, window, cx);
+                                }
+                                if !desk.prefs.live.empty() {
+                                    desk.sync_live(window, cx);
+                                }
+                            }
+                        });
                     });
                 }
                 Err(error) => {

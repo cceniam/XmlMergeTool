@@ -152,7 +152,16 @@ impl Desk {
             .map(|issue| format!("{}\n{}", issue.file_path.display(), issue.message))
             .collect::<Vec<_>>()
             .join("\n\n");
+        let owner = cx.weak_entity();
+        let repaired = batch
+            .issues
+            .iter()
+            .filter(|issue| issue.stage == "repair")
+            .map(|issue| issue.file_path.clone())
+            .collect::<Vec<_>>();
         window.open_dialog(cx, move |dialog, _, cx| {
+            let owner = owner.clone();
+            let paths = repaired.clone();
             dialog
                 .title(format!("读取提示 · {} 个文件", batch.issues.len()))
                 .width(px(610.))
@@ -180,6 +189,18 @@ impl Desk {
                         .w_full()
                         .justify_between()
                         .child(copy(lines.clone()))
+                        .when(!paths.is_empty(), |v| {
+                            v.child(
+                                Button::new("watch-repaired")
+                                    .label("文件仍在写入？转到实时监听")
+                                    .on_click(move |_, w, cx| {
+                                        w.close_dialog(cx);
+                                        let _ = owner.update(cx, |desk, cx| {
+                                            desk.add_live(paths.clone(), false, w, cx)
+                                        });
+                                    }),
+                            )
+                        })
                         .child(dismiss()),
                 )
         });

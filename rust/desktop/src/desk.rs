@@ -19,6 +19,7 @@ use std::{
 use xml_merge_core::Batch;
 
 pub struct Desk {
+    pub live: crate::live::Live,
     pub table: Entity<Table>,
     pub search: Entity<InputState>,
     pub prefs: Preferences,
@@ -33,6 +34,8 @@ pub struct Desk {
 #[derive(Clone)]
 pub enum Pick {
     Files,
+    WatchFiles,
+    WatchDirectory,
     Output,
     Excel(Vec<usize>),
     Single(usize),
@@ -134,6 +137,7 @@ impl Desk {
         });
         focus.focus(window, cx);
         Self {
+            live: crate::live::Live::new(window, cx),
             search,
             table,
             prefs,
@@ -310,7 +314,7 @@ impl Desk {
                 cx.prompt_for_new_path(directory, Some(s))
             }
         });
-        let load = matches!(kind, Pick::Files);
+        let load = matches!(kind, Pick::Files | Pick::WatchFiles);
         let choose = save.is_none().then(|| {
             cx.prompt_for_paths(PathPromptOptions {
                 files: load,
@@ -339,6 +343,8 @@ impl Desk {
                 };
                 let path = &paths[0];
                 match kind {
+                    Pick::WatchFiles => desk.add_live(paths, false, window, cx),
+                    Pick::WatchDirectory => desk.add_live(paths, true, window, cx),
                     Pick::Files => desk.load(paths, window, cx),
                     Pick::Output => {
                         desk.prefs.output = path.to_owned();

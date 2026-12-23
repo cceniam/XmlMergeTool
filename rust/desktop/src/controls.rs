@@ -52,6 +52,7 @@ impl Desk {
     }
     fn header(&self, cx: &Context<Self>) -> Div {
         let data = self.data(cx);
+        let live = self.prefs.live.visible;
         let busy = self.busy.is_some();
         let dark = cx.theme().is_dark();
         h_flex()
@@ -79,7 +80,21 @@ impl Desk {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("Robot XML Merge"),
             )
-            .when(!data.batch.input_paths.is_empty(), |v| {
+            .child(divider(cx))
+            .child(
+                Button::new("live-switch")
+                    .small()
+                    .ghost()
+                    .icon(if live {
+                        IconName::ChevronLeft
+                    } else {
+                        IconName::SquareTerminal
+                    })
+                    .label(if live { "返回合并" } else { "实时监听" })
+                    .disabled(busy)
+                    .on_click(cx.listener(move |desk, _, w, cx| desk.set_live(!live, w, cx))),
+            )
+            .when(!live && !data.batch.input_paths.is_empty(), |v| {
                 v.child(divider(cx)).child(
                     div()
                         .text_sm()
@@ -87,7 +102,7 @@ impl Desk {
                         .child(format!("{} 个文件", data.batch.parsed_file_count)),
                 )
             })
-            .when(!data.batch.issues.is_empty(), |v| {
+            .when(!live && !data.batch.issues.is_empty(), |v| {
                 v.child(
                     Button::new("issues")
                         .small()
@@ -98,7 +113,7 @@ impl Desk {
                 )
             })
             .child(spacer())
-            .when(!data.batch.input_paths.is_empty(), |v| {
+            .when(!live && !data.batch.input_paths.is_empty(), |v| {
                 v.child(
                     Button::new("clear")
                         .ghost()
@@ -109,14 +124,17 @@ impl Desk {
                 .child(self.open_button(false, cx))
                 .child(divider(cx))
             })
-            .child(
-                Button::new("report-settings")
-                    .ghost()
-                    .icon(IconName::Settings)
-                    .label("报告设置")
-                    .disabled(busy)
-                    .on_click(cx.listener(|desk, _, w, cx| desk.settings(w, cx))),
-            )
+            .when(live, |v| v.child(self.live_controls(cx)))
+            .when(!live, |v| {
+                v.child(
+                    Button::new("report-settings")
+                        .ghost()
+                        .icon(IconName::Settings)
+                        .label("报告设置")
+                        .disabled(busy)
+                        .on_click(cx.listener(|desk, _, w, cx| desk.settings(w, cx))),
+                )
+            })
             .child(
                 Button::new("theme")
                     .ghost()
@@ -530,6 +548,7 @@ impl Desk {
 impl Render for Desk {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let empty = self.data(cx).batch.candidates.is_empty();
+        let live = self.prefs.live.visible;
         let grid = self.table.read(cx).delegate();
         let viewport = grid.viewport.clone();
         let overlay = grid
@@ -545,23 +564,38 @@ impl Render for Desk {
             .text_color(cx.theme().foreground)
             .track_focus(&self.focus)
             .key_context("Workspace")
+            .capture_key_down(cx.listener(|desk, e: &KeyDownEvent, w, cx| {
+                if desk.prefs.live.visible && !w.has_active_dialog(cx) {
+                    desk.live_key(e, w, cx);
+                }
+            }))
             .on_action(cx.listener(|desk, _: &OpenXml, w, cx| {
                 if !w.has_active_dialog(cx) {
-                    desk.pick(Pick::Files, w, cx);
+                    desk.pick(
+                        if desk.prefs.live.visible {
+                            Pick::WatchFiles
+                        } else {
+                            Pick::Files
+                        },
+                        w,
+                        cx,
+                    );
                 }
             }))
             .on_action(cx.listener(|desk, _: &MergeChecked, w, cx| {
-                if !w.has_active_dialog(cx) {
+                if !desk.prefs.live.visible && !w.has_active_dialog(cx) {
                     desk.merge(w, cx);
                 }
             }))
             .on_action(cx.listener(move |desk, _: &FindSuite, w, cx| {
-                if !empty && !w.has_active_dialog(cx) {
+                if desk.prefs.live.visible && !w.has_active_dialog(cx) {
+                    desk.live.focus(w, cx);
+                } else if !empty && !w.has_active_dialog(cx) {
                     desk.search.focus_handle(cx).focus(w, cx);
                 }
             }))
             .on_action(cx.listener(|desk, _: &ExportExcel, w, cx| {
-                if !w.has_active_dialog(cx) {
+                if !desk.prefs.live.visible && !w.has_active_dialog(cx) {
                     desk.excel(w, cx);
                 }
             }))
@@ -574,7 +608,11 @@ impl Render for Desk {
             })
             .on_drop(cx.listener(|desk, paths: &ExternalPaths, w, cx| {
                 if !w.has_active_dialog(cx) {
-                    desk.load(paths.paths().to_vec(), w, cx);
+                    if desk.prefs.live.visible {
+                        desk.drop_live(paths.paths().to_vec(), w, cx);
+                    } else {
+                        desk.load(paths.paths().to_vec(), w, cx);
+                    }
                 }
             }))
             .capture_any_mouse_up(cx.listener(|desk, event: &MouseUpEvent, _, cx| {
@@ -592,8 +630,9 @@ impl Render for Desk {
                 }
             }))
             .child(self.header(cx))
-            .when(empty, |v| v.child(self.empty(cx)))
-            .when(!empty, |v| {
+            .when(live, |v| v.child(self.live_workspace(cx)))
+            .when(!live && empty, |v| v.child(self.empty(cx)))
+            .when(!live && !empty, |v| {
                 v.child(self.toolbar(cx)).child(
                     div()
                         .flex_1()
@@ -635,7 +674,6 @@ impl Render for Desk {
                         .child(self.summary(cx)),
                 )
             })
-            .child(self.footer(cx))
-            .children(overlay)
+            .when(!live, |v| v.child(self.footer(cx)).children(overlay))
     }
 }

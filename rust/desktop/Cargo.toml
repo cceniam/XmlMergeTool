@@ -17,8 +17,14 @@ serde_json.workspace = true
 tempfile.workspace = true
 directories = "6"
 futures-channel = "0.3"
+base64 = "0.22"
+zeroize = "1"
+
+[target.'cfg(not(windows))'.dependencies]
+ssh2 = { version = "0.9.7", features = ["vendored-openssl"] }
 
 [target.'cfg(windows)'.dependencies]
+ssh2 = "0.9.7"
 raw-window-handle = "0.6"
 windows = { version = "0.62", features = [
     "Win32_Foundation",

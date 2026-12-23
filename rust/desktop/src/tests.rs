@@ -30,7 +30,7 @@ fn fixture(count: usize) -> Review {
     assert_eq!(batch.candidates.len(), count + 1);
     Review::new(batch, false)
 }
-fn window(cx: &mut TestAppContext, count: usize) -> (AnyWindowHandle, Entity<Desk>) {
+pub(crate) fn window(cx: &mut TestAppContext, count: usize) -> (AnyWindowHandle, Entity<Desk>) {
     let model = fixture(count);
     cx.update(|cx| {
         gpui_kit::init(cx);

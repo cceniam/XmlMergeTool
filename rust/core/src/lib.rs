@@ -1,6 +1,7 @@
 //! Robot Framework XML processing, independent of the desktop runtime.
 mod candidates;
 mod excel;
+pub mod live;
 mod merge;
 mod publish;
 mod scan;
