@@ -5,7 +5,7 @@ use std::{
     sync::{Arc, Barrier},
 };
 use tempfile::tempdir;
-use xml_merge_core::{Options, load, time_label};
+use xml_merge_core::{Options, load, report, time_label};
 
 fn xml(name: &str) -> String {
     format!(
@@ -157,6 +157,81 @@ fn cleanup_effect_is_applied_once_for_interrupted_teardown() {
             .count(),
         1
     );
+}
+
+#[test]
+fn reports_share_one_root_teardown_before_trimming_keywords() {
+    let dir = tempdir().unwrap();
+    let input = dir.path().join("roots.xml");
+    let log = dir.path().join("log.html");
+    let page = dir.path().join("report.html");
+    let options = Options {
+        remove_keywords: "passed".into(),
+        ..Options::default()
+    };
+    for (last, expected) in [
+        ("FAIL", (0, 2, 0)),
+        ("SKIP", (0, 0, 2)),
+        ("PASS", (2, 0, 0)),
+    ] {
+        fs::write(
+            &input,
+            format!(r#"<robot generator="Robot 6.1.1" schemaversion="4">
+            <suite name="A"><suite name="Child"><test name="Nested"><status status="PASS"/></test></suite>
+            <kw type="TEARDOWN" name="First"><status status="FAIL">first</status></kw></suite>
+            <suite name="B"><test name="Direct"><status status="PASS"/></test>
+            <kw type="TEARDOWN" name="Last"><status status="{last}">last</status></kw></suite></robot>"#),
+        ).unwrap();
+        for with_log in [false, true] {
+            let (counts, _) =
+                report::write(&input, with_log.then_some(&log), Some(&page), &options).unwrap();
+            assert_eq!((counts.pass, counts.fail, counts.skip), expected, "{last}");
+        }
+    }
+}
+
+#[test]
+fn extension_attributes_do_not_alias_rf_fields_or_redirect_selection() {
+    let dir = tempdir().unwrap();
+    let input = dir.path().join("metadata.xml");
+    let source = r#"<robot xmlns:m="urn:meta" m:schemaversion="5" schemaversion="4">
+        <suite name="Root">
+          <suite m:name="B" name="A" m:id="s1-s2"><test m:name="Other" name="Failed">
+            <status m:status="PASS" status="FAIL">reason</status></test>
+            <status m:status="PASS" status="FAIL"/></suite>
+          <suite name="B" id="s1-s2"><test name="Passed"><status status="PASS"/></test>
+            <status status="PASS"/></suite>
+        </suite></robot>"#;
+    fs::write(&input, source).unwrap();
+    let batch = load(std::slice::from_ref(&input), 1).unwrap();
+    assert_eq!(batch.recommended(), [0, 1]);
+    assert!(batch.conflicts.is_empty());
+    let first = &batch.candidates[0];
+    assert_eq!(first.suite_id, None);
+    assert_eq!(first.suite_name, "A");
+    assert_eq!(first.test_names, ["Failed"]);
+    assert_eq!(first.test_results[0].status, "FAIL");
+    let selected = batch.export_single(1, &dir.path().join("b.xml")).unwrap();
+    let contents = fs::read_to_string(selected).unwrap();
+    assert!(contents.contains(r#"name="Passed""#));
+    assert!(!contents.contains(r#"name="Failed""#));
+    let merged = batch.export_selected(&[0, 1], dir.path()).unwrap();
+    let contents = fs::read_to_string(&merged).unwrap();
+    let doc = Document::parse(&contents).unwrap();
+    let extension = doc
+        .descendants()
+        .find(|n| n.has_tag_name("status"))
+        .unwrap();
+    assert_eq!(extension.attribute(("urn:meta", "status")), Some("PASS"));
+    let (counts, _) = report::write(
+        &merged,
+        None,
+        Some(&dir.path().join("report.html")),
+        &Options::default(),
+    )
+    .unwrap();
+    assert_eq!((counts.pass, counts.fail), (1, 1));
+    assert_eq!(fs::read_to_string(input).unwrap(), source);
 }
 
 #[test]

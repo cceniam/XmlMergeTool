@@ -6,6 +6,21 @@
 
 加载列表时使用 `quick-xml` 逐个事件读取并计算输入摘要，只保留套件、直接测试、清理和状态所需的数据。需要兼容编码、实体或恢复损坏文件时走完整解析路径。合并时校验选中源文件的摘要，按文件解析完整 XML，保留关键字细节；报告生成需要完整结果模型。大文件的合并峰值会随数据量增长。
 
+## XML 属性与套件清理 · 2026-12-23
+
+从仓库根目录可单独运行新增的 [58 项 Python 差分测试](tests/test_xml_parity.py)。使用项目 Python 环境、Node 和 Robot Framework 6.1.1。默认使用下方构建的 Rust 命令行程序，也可按文末说明指定两个可执行文件。
+
+```sh
+cargo build --manifest-path rust/Cargo.toml --locked --release -p xml-merge-core
+.venv/bin/python -m pytest -q rust/tests/test_xml_parity.py
+```
+
+- 普通属性按 Python 的 `Element.get` 规则读取。交换 `name`、`id`、`status` 与同名扩展属性的顺序后，候选、推荐、冲突和导出内容应保持一致。覆盖缺少普通 ID、同路径不同 ID、损坏输入恢复、单选第二项和全选。导出的 XML 仍保留扩展属性。
+- 对同一份原始报告，Rebot 将多个顶层套件读入同一个结果根套件。多个 setup 或 teardown 声明共享正文，清理效果在关键词裁剪前结算。用退出码和解码后的日志、报告模型核对状态、消息和统计。
+- 合并时按各来源原有层级结算，防止清理失败影响其他文件或重复追加。最终状态和失败原因对照 Python 的 `ExecutionResult`。当用例和套件清理均失败时，保留原始失败与追加的清理原因。旧版候选扫描器仅读取原始测试状态。
+
+本轮使用 macOS arm64。Rust 常规测试通过 59 项，另行执行的 800 MiB 测试通过。完整 Python 对照通过 438 项及 13 个子测试，跳过 3 项 Windows 专用测试。打包后的桌面程序对同名扩展属性样本的 XML、CSV、Excel、日志和报告均保留 1 通过、1 失败，源文件未变。下文的历史测试数量对应当时的测试集。本轮未在 Windows 上复验。
+
 ## SSH 远程监听 · 2026-12-23
 
 在 macOS Apple Silicon 上用真实 GPUI 调试窗口连接仅绑定 `127.0.0.1` 的隔离 SSH/SFTP 服务。测试服务仅提供临时目录或指定 XML 的只读访问，主机密钥及密码在运行时临时生成。Paramiko 仅供测试控制端使用，桌面程序不依赖 Python。
@@ -113,7 +128,7 @@ uv sync --frozen --group dev
 export RF_REPORT_CPP="$PWD/rust/target/release/rf-report"
 export XML_MERGE_DRIVER="$PWD/rust/target/release/xml-merge-driver"
 QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest -q -rs tests \
-  cpp/tests/test_compat.py cpp/tests/test_app_compat.py
+  cpp/tests/test_compat.py cpp/tests/test_app_compat.py rust/tests/test_xml_parity.py
 .venv/bin/python cpp/tests/test_package.py dist/gpui/XmlMergeTool.app/Contents/MacOS/XmlMergeTool
 npm ci --prefix cpp/tests
 .venv/bin/python cpp/tests/browser_acceptance.py \
@@ -131,7 +146,7 @@ $target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { "$PWD\rust
 $bin = "$target\x86_64-pc-windows-msvc\release"
 $env:RF_REPORT_CPP = "$bin\rf-report.exe"
 $env:XML_MERGE_DRIVER = "$bin\xml-merge-driver.exe"
-.\.venv\Scripts\python.exe -m pytest -q -rs cpp/tests/test_compat.py cpp/tests/test_app_compat.py
+.\.venv\Scripts\python.exe -m pytest -q -rs cpp/tests/test_compat.py cpp/tests/test_app_compat.py rust/tests/test_xml_parity.py
 .\.venv\Scripts\python.exe cpp/tests/test_package.py .\dist\gpui\XmlMergeTool.exe
 npm ci --prefix cpp/tests
 .\.venv\Scripts\python.exe cpp/tests/browser_acceptance.py --executable $env:RF_REPORT_CPP --driver $env:XML_MERGE_DRIVER --browser-channel msedge --outputdir build/browser-edge

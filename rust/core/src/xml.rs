@@ -12,8 +12,27 @@ pub(crate) fn elements<'a, 'b>(node: Node<'a, 'b>) -> impl Iterator<Item = Node<
 pub(crate) fn child<'a, 's>(node: Node<'a, 's>, tag: &str) -> Option<Node<'a, 's>> {
     node.children().find(|n| n.has_tag_name(tag))
 }
+// roxmltree's attribute("id") also matches ext:id. Robot and lxml's
+// Element.get("id") only consider unqualified attributes, in either order.
+pub(crate) fn attr_opt<'a>(node: Node<'a, '_>, key: &str) -> Option<&'a str> {
+    node.attributes()
+        .find(|a| a.name() == key && a.namespace().is_none())
+        .map(|a| a.value())
+}
 pub(crate) fn attr<'a>(node: Node<'a, '_>, key: &str) -> &'a str {
-    node.attribute(key).unwrap_or_default()
+    attr_opt(node, key).unwrap_or_default()
+}
+// RF's KeywordHandler accepts an absent/empty type as a regular keyword
+// and dispatches explicit types case-insensitively.
+pub(crate) fn keyword_type<'a>(node: Node<'a, '_>) -> &'a str {
+    let role = attr(node, "type");
+    if role.is_empty() {
+        return "KEYWORD";
+    }
+    ["KEYWORD", "SETUP", "TEARDOWN"]
+        .into_iter()
+        .find(|name| role.eq_ignore_ascii_case(name))
+        .unwrap_or(role)
 }
 pub(crate) fn text(node: Node<'_, '_>) -> String {
     if node.first_child() == node.last_child() {
@@ -38,7 +57,7 @@ pub(crate) fn schema(root: Node<'_, '_>, allow_legacy: bool) -> Result<()> {
         root.has_tag_name("robot") && root.tag_name().namespace().is_none(),
         "缺少有效的 <robot> 根节点"
     );
-    let version = root.attribute("schemaversion");
+    let version = attr_opt(root, "schemaversion");
     if !matches!(version, Some("3" | "4")) && !(allow_legacy && version.is_none()) {
         let version = version.unwrap_or("(missing)");
         if allow_legacy {

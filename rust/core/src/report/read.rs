@@ -2,7 +2,7 @@ use super::Options;
 use crate::{
     selection::parse_date,
     teardown::Resolved,
-    xml::{attr, child, elements, text},
+    xml::{attr, attr_opt, child, elements, keyword_type, text},
 };
 use anyhow::{Context, Result, bail, ensure};
 
@@ -57,16 +57,18 @@ fn code(s: &str) -> Result<u8> {
         _ => bail!("Invalid status: {s}"),
     }
 }
-fn status(n: Node<'_, '_>) -> Result<Status> {
+fn read_status(n: Node<'_, '_>, current: &mut Status) -> Result<()> {
     let start = timestamp(attr(n, "starttime"))?;
     let end = timestamp(attr(n, "endtime"))?;
-    Ok(Status {
-        code: code(n.attribute("status").unwrap_or("FAIL"))?,
-        message: text(n),
-        start,
-        elapsed: start.zip(end).map_or(0, |(a, b)| b - a),
-        timed: start.is_some() && end.is_some(),
-    })
+    current.code = code(attr_opt(n, "status").unwrap_or("FAIL"))?;
+    current.start = start;
+    current.elapsed = start.zip(end).map_or(0, |(a, b)| b - a);
+    current.timed = start.is_some() && end.is_some();
+    let message = text(n);
+    if !message.is_empty() {
+        current.message = message;
+    }
+    Ok(())
 }
 
 #[derive(Default, Clone, Copy, Debug)]
@@ -142,7 +144,7 @@ pub(super) struct Run {
 fn message(n: Node<'_, '_>) -> Result<Message> {
     Ok(Message {
         text: text(n),
-        level: level(n.attribute("level").unwrap_or("INFO"))?,
+        level: level(attr_opt(n, "level").unwrap_or("INFO"))?,
         html: matches!(attr(n, "html"), "true" | "yes"),
         time: timestamp(attr(n, "timestamp"))?,
     })
@@ -165,7 +167,7 @@ const REMOVED: &str = "_Keyword data removed using --RemoveKeywords option._";
 
 fn kind(n: Node<'_, '_>) -> Result<u8> {
     let key = match n.tag_name().name() {
-        "kw" => n.attribute("type").unwrap_or("KEYWORD"),
+        "kw" => keyword_type(n),
         "iter" => "ITERATION",
         "for" => "FOR",
         "while" => "WHILE",
@@ -173,7 +175,7 @@ fn kind(n: Node<'_, '_>) -> Result<u8> {
         "continue" => "CONTINUE",
         "break" => "BREAK",
         "error" => "ERROR",
-        "branch" => n.attribute("type").unwrap_or(
+        "branch" => attr_opt(n, "type").unwrap_or(
             if n.parent_element().is_some_and(|p| p.has_tag_name("try")) {
                 "TRY"
             } else {
@@ -213,23 +215,23 @@ impl Keyword {
             "for" => {
                 let mut extra = values.join(" | ");
                 for key in ["start", "mode", "fill"] {
-                    if let Some(v) = n.attribute(key) {
+                    if let Some(v) = attr_opt(n, key) {
                         extra.push_str(&format!(" | {key}={v}"));
                     }
                 }
                 self.name = format!(
                     "{} {} [ {extra} ]",
                     vars.join(" | "),
-                    n.attribute("flavor").unwrap_or("IN")
+                    attr_opt(n, "flavor").unwrap_or("IN")
                 );
             }
             "while" => {
                 let mut parts = Vec::new();
-                if let Some(condition) = n.attribute("condition").filter(|s| !s.is_empty()) {
+                if let Some(condition) = attr_opt(n, "condition").filter(|s| !s.is_empty()) {
                     parts.push(condition.to_owned());
                 }
                 for key in ["limit", "on_limit", "on_limit_message"] {
-                    if let Some(v) = n.attribute(key).filter(|s| !s.is_empty()) {
+                    if let Some(v) = attr_opt(n, key).filter(|s| !s.is_empty()) {
                         parts.push(format!("{key}={v}"));
                     }
                 }
@@ -244,11 +246,11 @@ impl Keyword {
                 self.name = attr(n, "condition").into()
             }
             "branch" => {
-                if let Some(pt) = n.attribute("pattern_type").filter(|s| !s.is_empty()) {
+                if let Some(pt) = attr_opt(n, "pattern_type").filter(|s| !s.is_empty()) {
                     values.push(format!("type={pt}"));
                 }
                 self.name = values.join(" | ");
-                if let Some(v) = n.attribute("variable").filter(|s| !s.is_empty()) {
+                if let Some(v) = attr_opt(n, "variable").filter(|s| !s.is_empty()) {
                     if !self.name.is_empty() {
                         self.name.push(' ');
                     }
@@ -307,19 +309,30 @@ impl Reader<'_> {
     }
 
     fn keyword(&self, n: Node<'_, '_>, clear: bool, depth: usize) -> Result<Box<Keyword>> {
+        let mut kw = Box::new(Keyword {
+            kind: kind(n)?,
+            ..Default::default()
+        });
+        if n.has_tag_name("kw") {
+            kw.name = attr(n, "name").into();
+            kw.library = attr(n, "library").into();
+        }
+        self.keyword_body(n, kw, elements(n), clear, depth)
+    }
+
+    fn keyword_body<'a, 's: 'a>(
+        &self,
+        n: Node<'a, 's>,
+        mut kw: Box<Keyword>,
+        children: impl IntoIterator<Item = Node<'a, 's>>,
+        clear: bool,
+        depth: usize,
+    ) -> Result<Box<Keyword>> {
         ensure!(
             depth <= 512,
             "XML nesting exceeds the supported limit (512)"
         );
         let ty = n.tag_name().name();
-        let mut kw = Box::new(Keyword {
-            kind: kind(n)?,
-            ..Default::default()
-        });
-        if ty == "kw" {
-            kw.name = attr(n, "name").into();
-            kw.library = attr(n, "library").into();
-        }
         let clear = clear
             || (self.remove == "ALL"
                 && (matches!(ty, "kw" | "for")
@@ -337,9 +350,9 @@ impl Reader<'_> {
         let mut teardown = None;
         let mut tags = BTreeMap::new();
         let (mut vars, mut vals, mut args) = (Vec::new(), Vec::new(), Vec::new());
-        for c in elements(n) {
+        for c in children {
             match c.tag_name().name() {
-                "status" => kw.status = status(c)?,
+                "status" => read_status(c, &mut kw.status)?,
                 "doc" => kw.doc = text(c),
                 "timeout" => kw.timeout = attr(c, "value").into(),
                 "tag" => tag(&mut tags, c),
@@ -347,7 +360,7 @@ impl Reader<'_> {
                 "value" | "pattern" => vals.push(text(c)),
                 "var" if ty == "iter" => vars.push(format!("{} = {}", attr(c, "name"), text(c))),
                 "var" => vars.push(text(c)),
-                "kw" if attr(c, "type") == "TEARDOWN" && !flatten => teardown = Some(c),
+                "kw" if keyword_type(c) == "TEARDOWN" && !flatten => teardown = Some(c),
                 "kw" | "if" | "for" | "try" | "while" | "return" | "break" | "continue"
                 | "error" | "iter" | "msg" => {
                     if !clear {
@@ -410,7 +423,7 @@ impl Reader<'_> {
                 &format!("_{removed} {which} step{plural} removed using --RemoveKeywords option._"),
             );
         }
-        if let Some(td) = teardown.filter(|td| !attr(*td, "name").is_empty()) {
+        if let Some(td) = teardown {
             // Removing a keyword's contents leaves its own teardown intact.
             let nested = Self {
                 remove: if clear { "" } else { self.remove },
@@ -435,9 +448,9 @@ impl Reader<'_> {
                 "doc" => test.doc = text(c),
                 "tag" => tag(&mut tags, c),
                 "timeout" => test.timeout = attr(c, "value").into(),
-                "status" => test.status = status(c)?,
-                "kw" if attr(c, "type") == "SETUP" => setup = Some(c),
-                "kw" if attr(c, "type") == "TEARDOWN" => teardown = Some(c),
+                "status" => read_status(c, &mut test.status)?,
+                "kw" if keyword_type(c) == "SETUP" => setup = Some(c),
+                "kw" if keyword_type(c) == "TEARDOWN" => teardown = Some(c),
                 "kw" | "if" | "for" | "try" | "while" | "return" | "break" | "continue"
                 | "error" | "msg" => body.push(c),
                 other => bail!("Unsupported <{other}> inside <test>"),
@@ -450,29 +463,33 @@ impl Reader<'_> {
         test.tags = tags.into_values().collect();
         if self.keywords {
             let clear = self.remove == "PASSED" && test.status.code == 1 && !warn(n);
-            let named = |k: &Node<'_, '_>| !attr(*k, "name").is_empty();
-            if let Some(c) = setup.filter(named) {
+            if let Some(c) = setup {
                 self.append(&mut test.body, c, false, depth + 1)?;
             }
             for c in body {
                 self.append(&mut test.body, c, clear, depth + 1)?;
             }
-            if let Some(c) = teardown.filter(named) {
+            if let Some(c) = teardown {
                 self.append(&mut test.body, c, false, depth + 1)?;
             }
         }
         Ok(test)
     }
 
-    fn suite(&self, suite: &mut Suite, n: Node<'_, '_>, depth: usize) -> Result<()> {
+    fn suite(&self, nodes: &[Node<'_, '_>], depth: usize) -> Result<Suite> {
         ensure!(
             depth <= 512,
             "XML nesting exceeds the supported limit (512)"
         );
-        suite.name = attr(n, "name").into();
-        suite.source = attr(n, "source").into();
-        let mut fixtures: [Option<Box<Keyword>>; 2] = [None, None];
-        for c in elements(n) {
+        let mut suite = Suite::default();
+        if let Some(&last) = nodes.last() {
+            suite.name = attr(last, "name").into();
+            suite.source = attr(last, "source").into();
+        }
+        // RF configures the same setup and teardown objects across root
+        // fragments. Collect their bodies before keyword transformations.
+        let mut fixtures = [Vec::new(), Vec::new()];
+        for c in nodes.iter().flat_map(|&n| elements(n)) {
             match c.tag_name().name() {
                 "doc" => suite.doc = text(c),
                 "meta" => {
@@ -483,59 +500,55 @@ impl Reader<'_> {
                         .or_insert_with(|| (key.into(), String::new()))
                         .1 = text(c);
                 }
-                "status" => suite.status = status(c)?,
+                "status" => read_status(c, &mut suite.status)?,
                 "test" => suite.tests.push(self.test(c, depth + 1)?),
-                "suite" => {
-                    let mut child = Suite::default();
-                    self.suite(&mut child, c, depth + 1)?;
-                    suite.suites.push(child);
-                }
+                "suite" => suite.suites.push(self.suite(&[c], depth + 1)?),
                 "kw" => {
                     if !self.keywords {
                         continue;
                     }
-                    let role = attr(c, "type");
-                    let td = role == "TEARDOWN"
-                        || (role.is_empty()
-                            && (!suite.suites.is_empty() || !suite.tests.is_empty()));
-                    let fixture = &mut fixtures[td as usize];
-                    let mut item = self.keyword(c, false, depth + 1)?;
-                    if role.is_empty() {
-                        let wrapper = fixture.get_or_insert_with(|| {
-                            Box::new(Keyword {
-                                kind: if td { 2 } else { 1 },
-                                name: if td {
-                                    "Implicit teardown"
-                                } else {
-                                    "Implicit setup"
-                                }
-                                .into(),
-                                status: Status {
-                                    code: 1,
-                                    ..Default::default()
-                                },
-                                ..Default::default()
-                            })
-                        });
-                        wrapper.body.push(Item::Keyword(item));
-                    } else {
-                        if let Some(previous) = fixture.take() {
-                            item.body.splice(0..0, previous.body);
-                        }
-                        *fixture = Some(item);
-                    }
+                    let td = match keyword_type(c) {
+                        "SETUP" => false,
+                        "TEARDOWN" => true,
+                        "KEYWORD" => !suite.suites.is_empty() || !suite.tests.is_empty(),
+                        role => bail!("Unsupported suite keyword type: {role}"),
+                    };
+                    fixtures[td as usize].push(c);
                 }
                 other => bail!("Unsupported <{other}> inside <suite>"),
             }
         }
-        for fixture in fixtures
-            .into_iter()
-            .flatten()
-            .filter(|kw| !kw.name.is_empty())
-        {
-            suite.fixtures.push(Item::Keyword(fixture));
+        for (index, parts) in fixtures.into_iter().enumerate() {
+            let Some(&first) = parts.first() else {
+                continue;
+            };
+            let mut fixture = Box::new(Keyword {
+                kind: if index == 0 { 1 } else { 2 },
+                ..Default::default()
+            });
+            if keyword_type(first) == "KEYWORD" {
+                fixture.name = if index == 0 {
+                    "Implicit setup"
+                } else {
+                    "Implicit teardown"
+                }
+                .into();
+                fixture.status.code = 1;
+            }
+            let mut body = Vec::new();
+            for part in parts {
+                if keyword_type(part) == "KEYWORD" {
+                    body.push(part);
+                } else {
+                    fixture.name = attr(part, "name").into();
+                    fixture.library = attr(part, "library").into();
+                    body.extend(elements(part));
+                }
+            }
+            let kw = self.keyword_body(first, fixture, body, false, depth + 1)?;
+            suite.fixtures.push(Item::Keyword(kw));
         }
-        Ok(())
+        Ok(suite)
     }
 }
 
@@ -581,17 +594,11 @@ fn calculate(suite: &mut Suite, trim: bool) {
 }
 
 pub(super) fn read(root: Node<'_, '_>, options: &Options, keywords: bool) -> Result<Run> {
-    let reader = Reader {
-        resolved: &Resolved::for_root(root)?,
-        keywords,
-        remove: &options.remove_keywords.trim().to_ascii_uppercase(),
-        flatten: &options.flatten_keywords.trim().to_ascii_uppercase(),
-    };
-    let mut suite = Suite::default();
+    let mut roots = Vec::new();
     let mut errors = Vec::new();
     for c in elements(root) {
         match c.tag_name().name() {
-            "suite" => reader.suite(&mut suite, c, 0)?,
+            "suite" => roots.push(c),
             "statistics" => (),
             "errors" => {
                 for m in elements(c) {
@@ -602,6 +609,13 @@ pub(super) fn read(root: Node<'_, '_>, options: &Options, keywords: bool) -> Res
             other => bail!("Unsupported <{other}> inside <robot>"),
         }
     }
+    let reader = Reader {
+        resolved: &Resolved::for_report(root, &roots, keywords)?,
+        keywords,
+        remove: &options.remove_keywords.trim().to_ascii_uppercase(),
+        flatten: &options.flatten_keywords.trim().to_ascii_uppercase(),
+    };
+    let mut suite = reader.suite(&roots, 0)?;
     calculate(&mut suite, reader.remove == "PASSED");
     ensure!(suite.counts.total() != 0, "Suite contains no tests");
     Ok(Run {

@@ -3,7 +3,9 @@
 //! the smaller HTML report model.
 use crate::candidates::{Candidate, suite_name};
 use crate::teardown::{Resolved, generated_by_robot};
-use crate::xml::{attr, child, elements, escape, escaped_attr, namespaces, text, with_source};
+use crate::xml::{
+    attr, attr_opt, child, elements, escape, escaped_attr, namespaces, text, with_source,
+};
 use anyhow::{Context, Result, ensure};
 use roxmltree::{Node, NodeId};
 use std::{
@@ -24,7 +26,7 @@ impl<'a, 's> SuiteIndex<'a, 's> {
         for suite in elements(n).filter(|n| n.has_tag_name("suite")) {
             path.push(suite_name(suite).to_owned());
             if child(suite, "test").is_some() {
-                if let Some(id) = suite.attribute("id").filter(|s| !s.is_empty()) {
+                if let Some(id) = attr_opt(suite, "id").filter(|s| !s.is_empty()) {
                     self.by_id
                         .entry((id.to_owned(), path.clone()))
                         .or_insert(suite);
@@ -279,10 +281,10 @@ pub(crate) fn write_merged(selected: &[&Candidate], mut out: impl Write) -> Resu
                 if !source.is_empty() {
                     generator = source.to_owned();
                 }
-                if let Some(v) = root.attribute("rpa").filter(|s| !s.is_empty()) {
+                if let Some(v) = attr_opt(root, "rpa").filter(|s| !s.is_empty()) {
                     rpa = v.into();
                 }
-                if let Some(v) = root.attribute("schemaversion") {
+                if let Some(v) = attr_opt(root, "schemaversion") {
                     schema = v.into();
                 }
             } else if generated_by_robot(source) != generated_by_robot(&generator) {
